@@ -78,6 +78,22 @@ const SHEET_COL_OWNER_DECLINE_REASON = 16;
  * first free one.
  */
 const SHEET_COL_APPT_NOTE = 17;
+/** Comma-separated ids into the InspoPhotos tab: pics the client attached when requesting. */
+const SHEET_COL_INSPO_PHOTOS = 18;
+/**
+ * Inspo pics live in their own tab as base64 split across cells (a cell holds at
+ * most 50k characters): id, createdAt, chunk, chunk, ... Kept here instead of
+ * Drive on purpose: Drive needs a new OAuth scope, and adding one takes the live
+ * booking site down until the studio account re-authorizes the script.
+ */
+const INSPO_SHEET_NAME = 'InspoPhotos';
+const INSPO_MAX_PER_BOOKING = 3;
+const INSPO_MAX_BASE64_CHARS = 900000;
+const INSPO_CHUNK_CHARS = 45000;
+const INSPO_MAX_UPLOADS_PER_HOUR = 60;
+const INSPO_KEEP_UNLINKED_DAYS = 30;
+/** Swapped for the inline images when the queued owner email is actually sent. */
+const INSPO_EMAIL_PLACEHOLDER = '<!--INSPO_PHOTOS-->';
 const ARCHIVE_AFTER_PAST_DAYS = 1;
 
 function clientConfirmedCalendarEventTitle_(clientName) {
@@ -99,6 +115,124 @@ function sanitizeClientNotes_(raw) {
   t = t.trim();
   if (t.length > 2000) t = t.substring(0, 2000);
   return t;
+}
+
+function sanitizeInspoPhotoIds_(raw) {
+  const out = [];
+  (Array.isArray(raw) ? raw : String(raw == null ? '' : raw).split(',')).forEach(function (v) {
+    const id = String(v == null ? '' : v).trim();
+    if (/^[a-f0-9]{32}$/.test(id) && out.indexOf(id) < 0 && out.length < INSPO_MAX_PER_BOOKING) out.push(id);
+  });
+  return out;
+}
+
+/**
+ * Public: store one inspo pic and return its id. Uploaded separately from the
+ * booking so a slow photo can never slow down or fail the booking itself.
+ */
+function handlePublicUploadInspo_(d) {
+  const b64 = String(d.imageBase64 || '');
+  // The form always re-encodes to JPEG, so anything else didn't come from it.
+  if (!b64 || b64.length > INSPO_MAX_BASE64_CHARS) return jsonResponse_({ status: 'error', message: 'bad_photo_size' });
+  if (b64.indexOf('/9j/') !== 0 || !/^[A-Za-z0-9+\/]+={0,2}$/.test(b64)) {
+    return jsonResponse_({ status: 'error', message: 'bad_photo' });
+  }
+  const cache = CacheService.getScriptCache();
+  const hourKey = 'inspo_uploads_' + Math.floor(Date.now() / 3600000);
+  const used = Number(cache.get(hourKey) || 0);
+  if (used >= INSPO_MAX_UPLOADS_PER_HOUR) return jsonResponse_({ status: 'error', message: 'too_many_uploads' });
+  cache.put(hourKey, String(used + 1), 3700);
+
+  const id = Utilities.getUuid().replace(/-/g, '').toLowerCase();
+  const row = [id, new Date()];
+  // The "~" keeps Sheets from reading a chunk that starts with "+" as a formula.
+  for (let i = 0; i < b64.length; i += INSPO_CHUNK_CHARS) row.push('~' + b64.substring(i, i + INSPO_CHUNK_CHARS));
+  const ss = getCRMSpreadsheet();
+  let sh = ss.getSheetByName(INSPO_SHEET_NAME);
+  if (!sh) {
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(WEB_ACTION_LOCK_TIMEOUT_MS)) return jsonResponse_({ status: 'error', message: 'server_busy' });
+    try {
+      sh = ss.getSheetByName(INSPO_SHEET_NAME);
+      if (!sh) {
+        // Placed last: other code falls back to getSheets()[0] for bookings.
+        sh = ss.insertSheet(INSPO_SHEET_NAME, ss.getSheets().length);
+        sh.appendRow(['photoId', 'createdAt', 'data']);
+        SpreadsheetApp.flush();
+      }
+    } finally {
+      lock.releaseLock();
+    }
+  }
+  sh.appendRow(row);
+  return jsonResponse_({ status: 'success', photoId: id });
+}
+
+/** Base64 JPEG for one photo id, or '' if it isn't there. */
+function getInspoPhotoBase64_(photoId) {
+  const sh = getCRMSpreadsheet().getSheetByName(INSPO_SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) return '';
+  const hit = sh.getRange(2, 1, sh.getLastRow() - 1, 1).createTextFinder(photoId).matchEntireCell(true).findNext();
+  if (!hit) return '';
+  return sh
+    .getRange(hit.getRow(), 3, 1, Math.max(sh.getLastColumn() - 2, 1))
+    .getValues()[0]
+    .map(function (c) { return String(c || '').replace(/^~/, ''); })
+    .join('');
+}
+
+function handleOwnerGetInspoPhoto(d) {
+  const secret = PropertiesService.getScriptProperties().getProperty('BOOKING_ADMIN_SECRET');
+  if (!secret || String(d.adminSecret || '').trim() !== String(secret).trim()) {
+    return jsonResponse_({ status: 'error', message: 'unauthorized' });
+  }
+  const id = sanitizeInspoPhotoIds_([d.photoId])[0];
+  const b64 = id ? getInspoPhotoBase64_(id) : '';
+  if (!b64) return jsonResponse_({ status: 'error', message: 'not_found' });
+  return jsonResponse_({ status: 'success', imageBase64: b64 });
+}
+
+/** Put the photos into an outgoing owner email. The email still sends if a photo can't be read. */
+function attachInspoPhotosToEmail_(msg, photoIds) {
+  const images = {};
+  let html = '';
+  sanitizeInspoPhotoIds_(photoIds).forEach(function (id, i) {
+    try {
+      const b64 = getInspoPhotoBase64_(id);
+      if (!b64) return;
+      const key = 'inspo' + (i + 1);
+      images[key] = Utilities.newBlob(Utilities.base64Decode(b64), 'image/jpeg', key + '.jpg');
+      html += '<img src="cid:' + key + '" alt="Inspo pic ' + (i + 1) + '" style="display:block;width:100%;max-width:400px;height:auto;border-radius:8px;margin-top:8px;">';
+    } catch (e) {
+      Logger.log('attachInspoPhotosToEmail_ skipped ' + id + ': ' + e);
+    }
+  });
+  const block = html
+    ? '<div style="margin:12px 0 0 0;padding-top:12px;border-top:1px solid #e8e8e8;"><strong>Inspo:</strong>' + html + '</div>'
+    : '<p style="margin:12px 0 0 0;"><strong>Inspo:</strong> photo attached, open the app to see it.</p>';
+  msg.htmlBody = String(msg.htmlBody).split(INSPO_EMAIL_PLACEHOLDER).join(block);
+  if (html) msg.inlineImages = images;
+}
+
+/** Daily: drop photos no live booking points to (appointment archived, or never submitted). */
+function purgeOldInspoPhotos_() {
+  const ss = getCRMSpreadsheet();
+  const sh = ss.getSheetByName(INSPO_SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) return;
+  const live = ss.getSheetByName(SHEET_NAME);
+  if (!live) return;
+  const inUse = Object.create(null);
+  if (live.getLastRow() >= 2 && live.getMaxColumns() >= SHEET_COL_INSPO_PHOTOS) {
+    live.getRange(2, SHEET_COL_INSPO_PHOTOS, live.getLastRow() - 1, 1).getValues().forEach(function (r) {
+      sanitizeInspoPhotoIds_(r[0]).forEach(function (id) { inUse[id] = true; });
+    });
+  }
+  const cutoff = Date.now() - INSPO_KEEP_UNLINKED_DAYS * 86400000;
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const created = rows[i][1] instanceof Date ? rows[i][1].getTime() : NaN;
+    if (!inUse[String(rows[i][0])] && created < cutoff) sh.deleteRow(i + 2);
+  }
 }
 
 function sanitizeOwnerDeclineReason_(raw) {
@@ -1170,6 +1304,7 @@ function handlePublicBookingPost_(d) {
 
     const actionToken = generateActionToken();
     const clientNotes = sanitizeClientNotes_(d.clientNotes);
+    const inspoPhotoIds = sanitizeInspoPhotoIds_(d.inspoPhotoIds);
     const ss = getCRMSpreadsheet();
     const s = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
     const row = s.getLastRow() + 1;
@@ -1190,6 +1325,9 @@ function handlePublicBookingPost_(d) {
       '',
       '',
       clientNotes,
+      '',
+      '',
+      inspoPhotoIds.join(','),
     ]);
     SpreadsheetApp.flush();
 
@@ -1227,7 +1365,8 @@ function handlePublicBookingPost_(d) {
       ev.getId(),
       actionToken,
       clientNotes,
-      isSaturdayBooking
+      isSaturdayBooking,
+      inspoPhotoIds.length > 0
     );
     // The owner email + phone push are notifications, not part of securing the
     // slot — and MailApp plus the Expo HTTP call are the slowest steps here.
@@ -1242,6 +1381,7 @@ function handlePublicBookingPost_(d) {
       to: MY_EMAIL,
       subject: 'New Booking Request: ' + d.clientName,
       htmlBody: requestHtml,
+      inspoPhotoIds: inspoPhotoIds,
     });
     enqueueDeferredTask_({
       kind: 'push',
@@ -1981,6 +2121,7 @@ function processDeferredTask_(task) {
   if (task.kind === 'email') {
     var msg = { to: task.to, subject: task.subject, htmlBody: task.htmlBody };
     if (task.name) msg.name = task.name;
+    if (task.inspoPhotoIds && task.inspoPhotoIds.length) attachInspoPhotosToEmail_(msg, task.inspoPhotoIds);
     MailApp.sendEmail(msg);
   } else if (task.kind === 'push') {
     // Deferred owner push for a new booking request. Mirrors the old inline path:
@@ -2367,6 +2508,13 @@ function doPost(e) {
     if (isJsonBoolTrue_(d.lookupClient)) {
       return handlePublicClientLookup_(d);
     }
+    // Public: a client attaching an inspo pic on the booking form.
+    if (isJsonBoolTrue_(d.uploadInspo)) {
+      return handlePublicUploadInspo_(d);
+    }
+    if (isJsonBoolTrue_(d.ownerGetInspoPhoto)) {
+      return handleOwnerGetInspoPhoto(d);
+    }
     if (isJsonBoolTrue_(d.ownerCalendarWeek)) {
       return handleOwnerCalendarWeek(d);
     }
@@ -2707,6 +2855,7 @@ function isAppointmentRowArchiveEligible_(row, nowMs) {
 }
 
 function archiveEligibleBookings() {
+  try { purgeOldInspoPhotos_(); } catch (e) { Logger.log('purgeOldInspoPhotos_ failed: ' + e); }
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) {
     Logger.log('archiveEligibleBookings: skipped (another action is running)');
@@ -4767,6 +4916,8 @@ function handleOwnerListBookings(d) {
       clientNotes: String(row[14] || '').trim(),
       // Roni's own note about this appointment (column 17 / index 16).
       apptNote: String(row[SHEET_COL_APPT_NOTE - 1] || '').trim(),
+      // Pics the client attached; the app fetches each via ownerGetInspoPhoto.
+      inspoPhotoIds: sanitizeInspoPhotoIds_(row[SHEET_COL_INSPO_PHOTOS - 1]),
     });
   }
   out.sort(function (a, b) {
@@ -4918,7 +5069,7 @@ function getAlternateDeclinedClientEmailHtml(name, origDate, origTime, service) 
   return '<div style="font-family:sans-serif;padding:40px;max-width:500px;margin:auto;border:1px solid #f0f0f0;border-radius:12px;"><p style="font-size:16px;color:#1a1a1a;">Hi ' + n + ',</p><p style="font-size:16px;color:#1a1a1a;line-height:1.6;">No problem — we won\'t hold that alternate time. Whenever you\'re ready, you can submit a new booking on our website.</p><table style="width:100%;border-collapse:collapse;background:#fafafa;border-radius:8px;margin:20px 0;" cellpadding="0" cellspacing="0" role="presentation"><tbody>' + rows + '</tbody></table><p style="font-size:13px;color:#999;text-align:center;margin-top:24px;">Roni\'s Nail Studio</p></div>';
 }
 
-function getRequestEmailHtml(name, service, phone, email, date, time, eventId, actionToken, clientNotes, isSaturday) {
+function getRequestEmailHtml(name, service, phone, email, date, time, eventId, actionToken, clientNotes, isSaturday, hasInspo) {
   const q = 'action=accept&eventId=' + encodeURIComponent(eventId) + '&token=' + encodeURIComponent(actionToken);
   const qr = 'action=reject&eventId=' + encodeURIComponent(eventId) + '&token=' + encodeURIComponent(actionToken);
   const acc = buildBookingActionUrl(q);
@@ -4928,7 +5079,7 @@ function getRequestEmailHtml(name, service, phone, email, date, time, eventId, a
   const notesTrim = String(clientNotes == null ? '' : clientNotes).trim();
   const notesBlock = notesTrim ? '<p style="margin:12px 0 0 0;padding-top:12px;border-top:1px solid #e8e8e8;"><strong>Notes / requests:</strong><br><span style="white-space:pre-wrap;color:#333;">' + escapeHtml(notesTrim) + '</span></p>' : '';
   const saturdayBlock = isSaturday ? '<div style="background:#fdf4f8;border:1px solid #e3c4d5;border-radius:8px;padding:14px 16px;margin:20px 0;font-size:14px;line-height:1.5;color:#111;"><strong>Saturday appointment &mdash; $50 deposit required.</strong><br>The client agreed on the booking form that this appointment isn\'t accepted until the deposit is received.</div>' : '';
-  return '<div style="font-family:sans-serif;padding:32px;max-width:450px;margin:auto;border:1px solid #eaeaea;border-radius:12px;"><h2 style="color:#111;font-weight:500;font-size:20px;text-align:center;">New Booking Request</h2>' + saturdayBlock + '<div style="background:#fafafa;padding:20px;border-radius:8px;margin:20px 0;font-size:15px;line-height:1.6;"><strong>Client:</strong> ' + name + '<br><strong>Service:</strong> ' + service + '<br><strong>Phone:</strong> ' + phone + '<br><strong>Email:</strong> ' + email + '<br><strong>Date:</strong> ' + date + '<br><strong>Time:</strong> ' + time + notesBlock + '</div><div style="text-align:center;"><a href="' + acc + '" style="background-color:#111;color:white;padding:14px;text-decoration:none;border-radius:8px;font-weight:500;display:block;margin-bottom:12px;">Approve Request</a><a href="' + modUrl + '" style="background-color:#fff;color:#111;border:1px solid #111;padding:12px;text-decoration:none;border-radius:8px;font-weight:500;display:block;margin-bottom:12px;">Suggest a different time</a><a href="' + rej + '" style="background-color:#fff;color:#dc3545;border:1px solid #dc3545;padding:12px;text-decoration:none;border-radius:8px;display:block;">Decline Request</a></div></div>';
+  return '<div style="font-family:sans-serif;padding:32px;max-width:450px;margin:auto;border:1px solid #eaeaea;border-radius:12px;"><h2 style="color:#111;font-weight:500;font-size:20px;text-align:center;">New Booking Request</h2>' + saturdayBlock + '<div style="background:#fafafa;padding:20px;border-radius:8px;margin:20px 0;font-size:15px;line-height:1.6;"><strong>Client:</strong> ' + name + '<br><strong>Service:</strong> ' + service + '<br><strong>Phone:</strong> ' + phone + '<br><strong>Email:</strong> ' + email + '<br><strong>Date:</strong> ' + date + '<br><strong>Time:</strong> ' + time + notesBlock + (hasInspo ? INSPO_EMAIL_PLACEHOLDER : '') + '</div><div style="text-align:center;"><a href="' + acc + '" style="background-color:#111;color:white;padding:14px;text-decoration:none;border-radius:8px;font-weight:500;display:block;margin-bottom:12px;">Approve Request</a><a href="' + modUrl + '" style="background-color:#fff;color:#111;border:1px solid #111;padding:12px;text-decoration:none;border-radius:8px;font-weight:500;display:block;margin-bottom:12px;">Suggest a different time</a><a href="' + rej + '" style="background-color:#fff;color:#dc3545;border:1px solid #dc3545;padding:12px;text-decoration:none;border-radius:8px;display:block;">Decline Request</a></div></div>';
 }
 
 /**

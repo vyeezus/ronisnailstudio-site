@@ -6,7 +6,7 @@
     <link rel="icon" href="favicon.png" type="image/png">
     <link rel="apple-touch-icon" href="favicon.png">
     <link rel="preconnect" href="https://script.google.com" crossorigin>
-    <link rel="preload" href="booking-v3.js?v=quarter_hours_v1" as="script">
+    <link rel="preload" href="booking-v3.js?v=inspo_pics_v1" as="script">
     <title>Select Time Slot | Roni's Nail Studio</title>
     <meta name="description" content="Choose your preferred date and time for your custom nail service. Select from available slots.">
     <link rel="stylesheet" href="styles.css?v=montserrat-wordmark-5">
@@ -443,6 +443,45 @@
             color: rgba(0,0,0,0.25);
         }
 
+        /* Notes + inspo pics share one box */
+        .notes-box {
+            border: 1px solid rgba(178, 115, 154, 0.15);
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.5);
+            transition: all 0.3s;
+        }
+        .notes-box:focus-within {
+            border-color: var(--text-accent);
+            box-shadow: 0 0 0 3px rgba(178, 115, 154, 0.1);
+            background: rgba(255, 255, 255, 0.8);
+        }
+        .form-field .notes-box textarea,
+        .form-field .notes-box textarea:focus {
+            display: block;
+            border: 0;
+            background: transparent;
+            box-shadow: none;
+        }
+        .inspo-thumbs { display: flex; flex-wrap: wrap; gap: 0.75rem; padding: 0.5rem 1rem 0; }
+        .inspo-thumbs:empty { display: none; }
+        .inspo-thumb { position: relative; width: 76px; height: 76px; }
+        .inspo-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 10px; display: block; transition: opacity 0.2s; }
+        .inspo-thumb.is-uploading img, .inspo-thumb.is-failed img { opacity: 0.4; }
+        .inspo-thumb .spinner { position: absolute; top: 50%; left: 50%; margin: -9px 0 0 -9px; }
+        .inspo-remove {
+            position: absolute; top: -10px; right: -10px; width: 28px; height: 28px; padding: 0;
+            border: 2px solid #fff; border-radius: 50%; background: var(--text-main); color: #fff;
+            font-size: 15px; line-height: 1; cursor: pointer; touch-action: manipulation;
+        }
+        .inspo-add {
+            display: inline-flex; align-items: center; gap: 0.45rem; margin: 0.35rem 0.5rem 0.5rem;
+            padding: 0.6rem; min-height: 44px; border: 0; background: none; color: var(--text-accent);
+            font-family: var(--font-body); font-size: 0.9rem; font-weight: 600; cursor: pointer; touch-action: manipulation;
+        }
+        .inspo-add[hidden] { display: none; }
+        .inspo-msg { font-size: 0.8rem; color: var(--text-accent); padding: 0 1rem 0.75rem; }
+        .inspo-msg:empty { display: none; }
+
         /* Success / Error states */
         .cal-day.available,
         .cal-nav,
@@ -617,7 +656,16 @@
                     <div id="welcome-back" role="status" style="display:none; font-size:0.85rem; color:var(--text-accent); background:rgba(178,115,154,0.08); border:1px solid rgba(178,115,154,0.25); border-radius:8px; padding:0.6rem 0.8rem; margin-top:0.25rem; letter-spacing:0;"></div>
                     <div class="form-field" id="client-notes-field">
                         <label>Additional notes or requests <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-muted);">(optional)</span></label>
-                        <textarea id="cust-notes" maxlength="2000" rows="4" placeholder="Allergies, shape preferences, timing constraints, etc." autocomplete="off"></textarea>
+                        <div class="notes-box">
+                            <textarea id="cust-notes" maxlength="2000" rows="4" placeholder="Allergies, shape preferences, timing constraints, etc." autocomplete="off"></textarea>
+                            <div class="inspo-thumbs" id="inspo-thumbs"></div>
+                            <button type="button" class="inspo-add" id="inspo-add">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-4 3 2 4-4 5 5"/></svg>
+                                <span id="inspo-add-label">Add inspo pics</span>
+                            </button>
+                            <input type="file" id="inspo-file" accept="image/*" multiple hidden aria-label="Add inspo pics">
+                            <div class="inspo-msg" id="inspo-msg" role="status"></div>
+                        </div>
                     </div>
                     <div id="saturday-deposit" role="note" style="display:none;">
                         <p class="sat-dep-title">Saturday Appointment &mdash; $50 Deposit Required</p>
@@ -640,10 +688,10 @@
             <p id="success-message" style="display: none;"></p>
             <div style="margin: 2rem 0; padding: 1.5rem; background: rgba(178, 115, 154, 0.05); border-radius: 16px;">
                 <p style="font-size: 0.95rem; line-height: 1.5; color: var(--text-main); font-weight: 500; margin: 0 0 1rem 0;">You’ll receive a follow-up email within 24–48 hours.</p>
-                <p style="font-size: 0.95rem; line-height: 1.5; color: var(--text-main); font-weight: 500; margin: 0;">Next steps: if you have inspo pics please DM them to me on instagram @ronisnailstudio</p>
+                <p style="font-size: 0.95rem; line-height: 1.5; color: var(--text-main); font-weight: 500; margin: 0;" id="success-inspo">Next steps: if you have inspo pics please DM them to me on instagram @ronisnailstudio</p>
             </div>
             <a href="index.html" class="cute-btn" style="display: inline-block; text-decoration: none; padding: 1rem 2.5rem;">Back to Home</a>
         </div>
-    <script src="booking-v3.js?v=quarter_hours_v1"></script>
+    <script src="booking-v3.js?v=inspo_pics_v1"></script>
 </body>
 </html>

@@ -769,6 +769,135 @@ function bootBookingPage() {
     phoneInput.addEventListener('input', maybeRecognizeClient);
     emailInput.addEventListener('input', maybeRecognizeClient);
 
+    // ---- Inspo pics ----
+    // Each pic is shrunk on the phone and uploaded as soon as it's picked, so
+    // Submit only has to send the ids. A pic that won't upload never blocks the
+    // booking: the success screen asks them to DM it instead.
+    const INSPO_MAX = 3;
+    const INSPO_MAX_CHARS = 600000;
+    const inspoThumbs = document.getElementById('inspo-thumbs');
+    const inspoAdd = document.getElementById('inspo-add');
+    const inspoAddLabel = document.getElementById('inspo-add-label');
+    const inspoFile = document.getElementById('inspo-file');
+    const inspoMsg = document.getElementById('inspo-msg');
+    let inspoPics = [];
+
+    function renderInspo() {
+        inspoThumbs.innerHTML = '';
+        inspoPics.forEach((pic, i) => {
+            const el = document.createElement('div');
+            el.className = 'inspo-thumb is-' + pic.state;
+            const img = document.createElement('img');
+            img.src = pic.dataUrl;
+            img.alt = 'Inspo pic ' + (i + 1);
+            el.appendChild(img);
+            if (pic.state === 'uploading') {
+                const sp = document.createElement('span');
+                sp.className = 'spinner';
+                el.appendChild(sp);
+            }
+            const rm = document.createElement('button');
+            rm.type = 'button';
+            rm.className = 'inspo-remove';
+            rm.textContent = '×';
+            rm.setAttribute('aria-label', 'Remove inspo pic ' + (i + 1));
+            rm.addEventListener('click', () => {
+                if (bookingSubmitInFlight) return;
+                inspoPics = inspoPics.filter((p) => p !== pic);
+                inspoMsg.textContent = '';
+                renderInspo();
+            });
+            el.appendChild(rm);
+            inspoThumbs.appendChild(el);
+        });
+        inspoAdd.hidden = inspoPics.length >= INSPO_MAX;
+        inspoAddLabel.textContent = inspoPics.length ? 'Add another' : 'Add inspo pics';
+    }
+
+    async function shrinkInspo(file) {
+        const url = URL.createObjectURL(file);
+        try {
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+                img.onload = resolve;
+                img.onerror = () => reject(new Error('unreadable'));
+                img.src = url;
+            });
+            let side = 1400;
+            for (let i = 0; i < 6; i++) {
+                const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+                canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#fff'; // transparent PNGs would turn black as JPEG
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                const out = canvas.toDataURL('image/jpeg', 0.8);
+                if (out.length <= INSPO_MAX_CHARS) return out;
+                side = Math.round(side * 0.75);
+            }
+            throw new Error('too_big');
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }
+
+    function uploadInspo(pic) {
+        pic.state = 'uploading';
+        renderInspo();
+        pic.promise = (async () => {
+            for (let attempt = 1; attempt <= 2 && !pic.id; attempt++) {
+                try {
+                    const res = await fetch(SCRIPT_PROXY, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ uploadInspo: true, imageBase64: pic.dataUrl.split(',')[1] }),
+                    });
+                    const data = await res.json();
+                    if (data && data.status === 'success' && data.photoId) pic.id = data.photoId;
+                } catch (e) { /* retried, then marked failed below */ }
+            }
+            pic.state = pic.id ? 'done' : 'failed';
+            if (!pic.id && inspoPics.indexOf(pic) >= 0) {
+                inspoMsg.textContent = 'A pic didn’t upload. We’ll try again when you submit.';
+            }
+            renderInspo();
+        })();
+        return pic.promise;
+    }
+
+    if (inspoAdd && inspoFile) {
+        inspoAdd.addEventListener('click', () => { if (!bookingSubmitInFlight) inspoFile.click(); });
+        inspoFile.addEventListener('change', async () => {
+            const files = Array.from(inspoFile.files || []);
+            inspoFile.value = ''; // so picking the same photo again still fires
+            inspoMsg.textContent = '';
+            for (const file of files) {
+                if (inspoPics.length >= INSPO_MAX) {
+                    inspoMsg.textContent = 'You can add up to ' + INSPO_MAX + ' pics.';
+                    break;
+                }
+                try {
+                    const dataUrl = await shrinkInspo(file);
+                    if (inspoPics.length >= INSPO_MAX || bookingSubmitInFlight) break;
+                    const pic = { dataUrl: dataUrl, state: 'uploading', id: '' };
+                    inspoPics.push(pic);
+                    uploadInspo(pic);
+                } catch (e) {
+                    inspoMsg.textContent = 'That photo couldn’t be opened. Try a screenshot of it instead.';
+                }
+            }
+        });
+    }
+
+    /** Finish (or retry) uploads, but never hold the booking up for more than 20s. */
+    async function settleInspoUploads() {
+        if (!inspoPics.length) return;
+        const all = Promise.all(inspoPics.map((p) => (p.state === 'failed' ? uploadInspo(p) : p.promise)));
+        await Promise.race([all, new Promise((r) => setTimeout(r, 20000))]);
+    }
+
     let bookingSubmitInFlight = false;
 
     confirmBtn.addEventListener('click', async () => {
@@ -783,6 +912,10 @@ function bootBookingPage() {
         confirmBtn.setAttribute('aria-busy', 'true');
         confirmBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>';
         bookError.innerHTML = '';
+
+        if (!isReschedule) await settleInspoUploads();
+        const inspoPhotoIds = inspoPics.map((p) => p.id).filter(Boolean);
+        const inspoMissed = inspoPics.length - inspoPhotoIds.length;
 
         const bookingData = isReschedule
             ? {
@@ -801,6 +934,7 @@ function bootBookingPage() {
                 time: selectedSlot,
                 durationMinutes: serviceMinutes,
                 clientNotes: notesInput && notesInput.value ? notesInput.value.trim() : '',
+                inspoPhotoIds: inspoPhotoIds,
                 saturdayDepositAck: needsSaturdayDepositAck(),
             };
 
@@ -864,6 +998,12 @@ function bootBookingPage() {
                     successMessage.textContent = 'Check your email for the updated date and time.';
                     successMessage.style.display = 'block';
                 }
+            }
+            const successInspo = document.getElementById('success-inspo');
+            if (successInspo && inspoMissed) {
+                successInspo.textContent = 'Next steps: ' + (inspoPhotoIds.length ? 'some of your inspo pics' : 'your inspo pics') + ' didn’t upload, so please DM them to me on instagram @ronisnailstudio';
+            } else if (successInspo && inspoPhotoIds.length) {
+                successInspo.textContent = 'I got your inspo! If you have any more pics, DM them to me on instagram @ronisnailstudio';
             }
             const ae = document.activeElement;
             if (ae && typeof ae.blur === 'function') ae.blur();
