@@ -88,6 +88,8 @@ const SHEET_COL_INSPO_PHOTOS = 18;
  */
 const INSPO_SHEET_NAME = 'InspoPhotos';
 const INSPO_MAX_PER_BOOKING = 3;
+/** Raised limit when Roni attaches client-sent pics herself in the Admin app. */
+const INSPO_OWNER_MAX_PER_BOOKING = 10;
 const INSPO_MAX_BASE64_CHARS = 900000;
 const INSPO_CHUNK_CHARS = 45000;
 const INSPO_MAX_UPLOADS_PER_HOUR = 60;
@@ -117,32 +119,24 @@ function sanitizeClientNotes_(raw) {
   return t;
 }
 
-function sanitizeInspoPhotoIds_(raw) {
+function sanitizeInspoPhotoIds_(raw, max) {
+  const limit = typeof max === 'number' && max > 0 ? max : INSPO_OWNER_MAX_PER_BOOKING;
   const out = [];
   (Array.isArray(raw) ? raw : String(raw == null ? '' : raw).split(',')).forEach(function (v) {
     const id = String(v == null ? '' : v).trim();
-    if (/^[a-f0-9]{32}$/.test(id) && out.indexOf(id) < 0 && out.length < INSPO_MAX_PER_BOOKING) out.push(id);
+    if (/^[a-f0-9]{32}$/.test(id) && out.indexOf(id) < 0 && out.length < limit) out.push(id);
   });
   return out;
 }
 
-/**
- * Public: store one inspo pic and return its id. Uploaded separately from the
- * booking so a slow photo can never slow down or fail the booking itself.
- */
-function handlePublicUploadInspo_(d) {
-  const b64 = String(d.imageBase64 || '');
-  // The form always re-encodes to JPEG, so anything else didn't come from it.
-  if (!b64 || b64.length > INSPO_MAX_BASE64_CHARS) return jsonResponse_({ status: 'error', message: 'bad_photo_size' });
+/** Validate and persist one re-encoded JPEG base64 string into InspoPhotos. */
+function storeInspoPhotoBase64_(rawBase64) {
+  const b64 = String(rawBase64 || '');
+  // Both the website and the admin app re-encode to JPEG before uploading.
+  if (!b64 || b64.length > INSPO_MAX_BASE64_CHARS) return { error: 'bad_photo_size' };
   if (b64.indexOf('/9j/') !== 0 || !/^[A-Za-z0-9+\/]+={0,2}$/.test(b64)) {
-    return jsonResponse_({ status: 'error', message: 'bad_photo' });
+    return { error: 'bad_photo' };
   }
-  const cache = CacheService.getScriptCache();
-  const hourKey = 'inspo_uploads_' + Math.floor(Date.now() / 3600000);
-  const used = Number(cache.get(hourKey) || 0);
-  if (used >= INSPO_MAX_UPLOADS_PER_HOUR) return jsonResponse_({ status: 'error', message: 'too_many_uploads' });
-  cache.put(hourKey, String(used + 1), 3700);
-
   const id = Utilities.getUuid().replace(/-/g, '').toLowerCase();
   const row = [id, new Date()];
   // The "~" keeps Sheets from reading a chunk that starts with "+" as a formula.
@@ -151,7 +145,7 @@ function handlePublicUploadInspo_(d) {
   let sh = ss.getSheetByName(INSPO_SHEET_NAME);
   if (!sh) {
     const lock = LockService.getScriptLock();
-    if (!lock.tryLock(WEB_ACTION_LOCK_TIMEOUT_MS)) return jsonResponse_({ status: 'error', message: 'server_busy' });
+    if (!lock.tryLock(WEB_ACTION_LOCK_TIMEOUT_MS)) return { error: 'server_busy' };
     try {
       sh = ss.getSheetByName(INSPO_SHEET_NAME);
       if (!sh) {
@@ -165,7 +159,43 @@ function handlePublicUploadInspo_(d) {
     }
   }
   sh.appendRow(row);
-  return jsonResponse_({ status: 'success', photoId: id });
+  return { photoId: id };
+}
+
+/**
+ * Public: store one inspo pic and return its id. Uploaded separately from the
+ * booking so a slow photo can never slow down or fail the booking itself.
+ */
+function handlePublicUploadInspo_(d) {
+  const b64 = String(d.imageBase64 || '');
+  if (!b64 || b64.length > INSPO_MAX_BASE64_CHARS) return jsonResponse_({ status: 'error', message: 'bad_photo_size' });
+  if (b64.indexOf('/9j/') !== 0 || !/^[A-Za-z0-9+\/]+={0,2}$/.test(b64)) {
+    return jsonResponse_({ status: 'error', message: 'bad_photo' });
+  }
+  const cache = CacheService.getScriptCache();
+  const hourKey = 'inspo_uploads_' + Math.floor(Date.now() / 3600000);
+  const used = Number(cache.get(hourKey) || 0);
+  if (used >= INSPO_MAX_UPLOADS_PER_HOUR) return jsonResponse_({ status: 'error', message: 'too_many_uploads' });
+  cache.put(hourKey, String(used + 1), 3700);
+
+  const saved = storeInspoPhotoBase64_(b64);
+  if (saved.error) return jsonResponse_({ status: 'error', message: saved.error });
+  return jsonResponse_({ status: 'success', photoId: saved.photoId });
+}
+
+/**
+ * Owner: store one inspo pic sent directly to Roni (e.g. via DM/text when the
+ * client forgot to attach it on the booking form). Admin-secret gated, so it
+ * isn't subject to the public anonymous hourly upload cap.
+ */
+function handleOwnerUploadInspo(d) {
+  const secret = PropertiesService.getScriptProperties().getProperty('BOOKING_ADMIN_SECRET');
+  if (!secret || String(d.adminSecret || '').trim() !== String(secret).trim()) {
+    return jsonResponse_({ status: 'error', message: 'unauthorized' });
+  }
+  const saved = storeInspoPhotoBase64_(d.imageBase64);
+  if (saved.error) return jsonResponse_({ status: 'error', message: saved.error });
+  return jsonResponse_({ status: 'success', photoId: saved.photoId });
 }
 
 /** Base64 JPEG for one photo id, or '' if it isn't there. */
@@ -1304,7 +1334,7 @@ function handlePublicBookingPost_(d) {
 
     const actionToken = generateActionToken();
     const clientNotes = sanitizeClientNotes_(d.clientNotes);
-    const inspoPhotoIds = sanitizeInspoPhotoIds_(d.inspoPhotoIds);
+    const inspoPhotoIds = sanitizeInspoPhotoIds_(d.inspoPhotoIds, INSPO_MAX_PER_BOOKING);
     const ss = getCRMSpreadsheet();
     const s = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
     const row = s.getLastRow() + 1;
@@ -2514,6 +2544,9 @@ function doPost(e) {
     }
     if (isJsonBoolTrue_(d.ownerGetInspoPhoto)) {
       return handleOwnerGetInspoPhoto(d);
+    }
+    if (isJsonBoolTrue_(d.ownerUploadInspo)) {
+      return handleOwnerUploadInspo(d);
     }
     if (isJsonBoolTrue_(d.ownerCalendarWeek)) {
       return handleOwnerCalendarWeek(d);
@@ -4597,7 +4630,8 @@ function handleOwnerUpdateBooking(d) {
 
   var hasAny =
     d.clientName !== undefined || d.phone !== undefined || d.email !== undefined ||
-    d.service !== undefined || d.durationMinutes !== undefined || d.apptNote !== undefined;
+    d.service !== undefined || d.durationMinutes !== undefined || d.apptNote !== undefined ||
+    d.inspoPhotoIds !== undefined;
   if (!hasAny) return jsonResponse_({ status: 'error', message: 'nothing_to_update' });
 
   var ss = getCRMSpreadsheet();
@@ -4629,37 +4663,43 @@ function handleOwnerUpdateBooking(d) {
     }
     if (d.email !== undefined) sheet.getRange(rowIndex, 7).setValue(String(d.email).trim());
     if (d.apptNote !== undefined) sheet.getRange(rowIndex, SHEET_COL_APPT_NOTE).setValue(String(d.apptNote).trim());
+    if (d.inspoPhotoIds !== undefined) {
+      var cleanInspoIds = sanitizeInspoPhotoIds_(d.inspoPhotoIds, INSPO_OWNER_MAX_PER_BOOKING);
+      sheet.getRange(rowIndex, SHEET_COL_INSPO_PHOTOS).setValue(cleanInspoIds.join(','));
+    }
     SpreadsheetApp.flush();
 
-    // Best-effort: keep the calendar event in sync with name/service.
-    var status = normalizeSheetStatus_(sheet.getRange(rowIndex, 8).getValue());
-    var currentEventId = String(sheet.getRange(rowIndex, 9).getValue() || eventId).trim() || eventId;
-    try {
-      var ev = getEventByIdAnyCalendar_(currentEventId);
-      if (ev) {
-        markInternalCalendarMutation_();
-        if (newName !== undefined) {
-          // Via bookingCalendarTitleFor_ so the status prefix survives: this used
-          // to special-case only CLIENT_CONFIRMED's "✧ ", which silently dropped
-          // a pending hold's "PENDING: " prefix on any details edit.
-          ev.setTitle(bookingCalendarTitleFor_(status, newName));
+    // Best-effort: keep the calendar event in sync with name/service/duration.
+    if (newName !== undefined || newService !== undefined || d.durationMinutes !== undefined) {
+      var status = normalizeSheetStatus_(sheet.getRange(rowIndex, 8).getValue());
+      var currentEventId = String(sheet.getRange(rowIndex, 9).getValue() || eventId).trim() || eventId;
+      try {
+        var ev = getEventByIdAnyCalendar_(currentEventId);
+        if (ev) {
+          markInternalCalendarMutation_();
+          if (newName !== undefined) {
+            // Via bookingCalendarTitleFor_ so the status prefix survives: this used
+            // to special-case only CLIENT_CONFIRMED's "✧ ", which silently dropped
+            // a pending hold's "PENDING: " prefix on any details edit.
+            ev.setTitle(bookingCalendarTitleFor_(status, newName));
+          }
+          if (newService !== undefined) {
+            var tdisp = Utilities.formatDate(ev.getStartTime(), Session.getScriptTimeZone(), 'h:mm a');
+            applyBookingLocationToEvent_(ev, tdisp, newService);
+          }
+          // Duration edit (admin-only, no client email): resize the event end and
+          // rewrite the description's duration tokens so the new length sticks even
+          // when shortening. Start time is unchanged.
+          if (d.durationMinutes !== undefined) {
+            var durMin = clampDurationMinutes_(d.durationMinutes);
+            var st = ev.getStartTime();
+            ev.setTime(st, new Date(st.getTime() + durMin * 60000));
+            ev.setDescription(withDurationInDescription_(ev.getDescription(), durMin));
+          }
         }
-        if (newService !== undefined) {
-          var tdisp = Utilities.formatDate(ev.getStartTime(), Session.getScriptTimeZone(), 'h:mm a');
-          applyBookingLocationToEvent_(ev, tdisp, newService);
-        }
-        // Duration edit (admin-only, no client email): resize the event end and
-        // rewrite the description's duration tokens so the new length sticks even
-        // when shortening. Start time is unchanged.
-        if (d.durationMinutes !== undefined) {
-          var durMin = clampDurationMinutes_(d.durationMinutes);
-          var st = ev.getStartTime();
-          ev.setTime(st, new Date(st.getTime() + durMin * 60000));
-          ev.setDescription(withDurationInDescription_(ev.getDescription(), durMin));
-        }
+      } catch (calErr) {
+        Logger.log('handleOwnerUpdateBooking: calendar sync skipped: ' + calErr);
       }
-    } catch (calErr) {
-      Logger.log('handleOwnerUpdateBooking: calendar sync skipped: ' + calErr);
     }
     clearBookingEndpointCaches_();
   } finally {
