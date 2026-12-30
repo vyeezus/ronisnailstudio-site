@@ -2192,6 +2192,8 @@ function processDeferredTask_(task) {
 }
 
 function doGet(e) {
+  armScheduledAnnouncement_();
+  if (arguments[0] && arguments[0].parameter && arguments[0].parameter.schedAnnStatus) return jsonResponse_(schedAnnStatus_());
   const action = e.parameter.action;
   const eventId = e.parameter.eventId;
   const token = e.parameter.token;
@@ -5046,7 +5048,7 @@ function isJsonBoolTrue_(v) {
 
 function getConfirmedEmailHtml(name, date, time, service) {
   const n = escapeHtml(name);
-  const rows = emailDetailRow('Date', date) + emailDetailRow('Time', time) + emailDetailRow('Service', service);
+  const rows = emailDetailRow('Date', date) + emailDetailRow('Time', time) + emailDetailRow('Service', service) + emailDetailRow('Location', STUDIO_ADDRESS);
   return '<div style="font-family:sans-serif;padding:40px;max-width:500px;margin:auto;border:1px solid #f0f0f0;border-radius:12px;background-color:#ffffff;"><p style="font-size:16px;color:#1a1a1a;line-height:1.6;">Hi ' + n + ',</p><p style="font-size:16px;color:#1a1a1a;line-height:1.6;margin-bottom:20px;">Your appointment at Roni\'s Nail Studio is <strong>confirmed</strong>. Here are the details:</p><table style="width:100%;border-collapse:collapse;background:#fafafa;border-radius:8px;margin:0 0 24px 0;" cellpadding="0" cellspacing="0" role="presentation"><tbody>' + rows + '</tbody></table><p style="font-size:16px;color:#1a1a1a;line-height:1.6;">Thank you for booking with me &lt;3</p><hr style="border:none;border-top:1px solid #f0f0f0;margin:40px 0;"><p style="font-size:13px;color:#999;text-align:center;">Roni\'s Nail Studio</p></div>';
 }
 
@@ -5773,33 +5775,54 @@ function announcementInline_(text) {
 }
 
 /**
- * Wrap her plain-text body in the studio's house email card.
+ * Strip anything dangerous from rich HTML composed or pasted in the Admin app's
+ * editor while keeping safe formatting (bold, italic, underline, font, size,
+ * headings, lists, links).
+ */
+function sanitizeAnnouncementRichHtml_(html) {
+  return String(html || '')
+    .replace(/<(?:script|iframe|object|embed|style|meta|link)\b[^>]*>[\s\S]*?<\/(?:script|iframe|object|embed|style|meta|link)>/gi, '')
+    .replace(/<(?:script|iframe|object|embed|style|meta|link)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/href\s*=\s*(?:"javascript:[^"]*"|'javascript:[^']*')/gi, 'href="#"');
+}
+
+/**
+ * Wrap her body in the studio's house email card.
  *
- * Deliberately tiny, because she types this on a phone: blank lines separate
- * paragraphs, a single newline is a line break, a line starting with "## "
- * becomes a pink section heading, and **like this** is bold. Everything is
- * escaped first, so she can type an ampersand or an angle bracket without
- * breaking the email.
+ * Accepts either:
+ *   1. Rich HTML from the Admin app's formatting editor (or pasted from Notes /
+ *      Mail / Docs), sanitized and wrapped in the house card; or
+ *   2. Legacy plain text (`## ` pink headings, `**bold**`, blank-line
+ *      paragraphs).
  */
 function announcementBodyToHtml_(body) {
-  const text = String(body == null ? '' : body).replace(/\r\n/g, '\n').trim();
-  const blocks = text.split(/\n\s*\n/);
+  const raw = String(body == null ? '' : body).replace(/\r\n/g, '\n').trim();
+  const isRich = /<(?:p|div|br|strong|b|em|i|u|s|span|h[1-6]|ul|ol|li|font)\b/i.test(raw);
   var html = '';
-  for (var i = 0; i < blocks.length; i++) {
-    const block = blocks[i].trim();
-    if (!block) continue;
-    if (block.indexOf('## ') === 0) {
+  if (isRich) {
+    html =
+      '<div style="font-size:16px;color:#1a1a1a;line-height:1.7;">' +
+      sanitizeAnnouncementRichHtml_(raw) +
+      '</div>';
+  } else {
+    const blocks = raw.split(/\n\s*\n/);
+    for (var i = 0; i < blocks.length; i++) {
+      const block = blocks[i].trim();
+      if (!block) continue;
+      if (block.indexOf('## ') === 0) {
+        html +=
+          '<p style="font-size:15px;color:#b2739a;line-height:1.6;margin:0 0 8px 0;font-weight:600;letter-spacing:0.02em;">' +
+          announcementInline_(block.slice(3).trim()) +
+          '</p>';
+        continue;
+      }
+      const lines = block.split('\n').map(function (l) { return announcementInline_(l.trim()); });
       html +=
-        '<p style="font-size:15px;color:#b2739a;line-height:1.6;margin:0 0 8px 0;font-weight:600;letter-spacing:0.02em;">' +
-        announcementInline_(block.slice(3).trim()) +
+        '<p style="font-size:16px;color:#1a1a1a;line-height:1.7;margin:0 0 20px 0;">' +
+        lines.join('<br>') +
         '</p>';
-      continue;
     }
-    const lines = block.split('\n').map(function (l) { return announcementInline_(l.trim()); });
-    html +=
-      '<p style="font-size:16px;color:#1a1a1a;line-height:1.7;margin:0 0 20px 0;">' +
-      lines.join('<br>') +
-      '</p>';
   }
   return (
     '<div style="font-family:sans-serif;padding:40px;max-width:500px;margin:auto;border:1px solid #f0f0f0;border-radius:12px;background-color:#ffffff;">' +
@@ -6012,4 +6035,62 @@ function handleOwnerSendAnnouncement(d) {
     total: recipients.length,
     failed: failed.length,
   });
+}
+
+
+/* ---- Scheduled announcement (10am, Dec 30 2026) ----
+ * Armed by the first web request the studio-owned deployment handles, so the
+ * one-time trigger belongs to the studio account and mails from it. The text is
+ * an ordinary row in Announcements: Roni can edit it, or delete it to cancel. */
+const SCHED_ANN_ID = 'sched-2026-12-30';
+const SCHED_ANN_PROP = 'SCHED_ANN_2026_12_30';
+const SCHED_ANN_AT_MS = Date.parse('2026-12-30T10:00:00-05:00');
+const SCHED_ANN_STOP_MS = Date.parse('2027-01-04T00:00:00-05:00');
+const SCHED_ANN_SUBJECT = "A little reminder for the new year ♡";
+const SCHED_ANN_BODY = "Hi all! ♡\n\nWith the new year right around the corner, I wanted to send out a little reminder regarding the upcoming pricing changes and updated referral program.\n\n## ⋆˚♡ Updated pricing\n\nEffective January 1st, 2027:\n\n• Structured Gel Manicure: $85\n• Cash discount: $10 off (previously $5 off)\n• Separate refill pricing will no longer be offered.\n\nAll updated pricing will be reflected on my booking site.\n\n## ⋆˚♡ A little update on Gel-X\n\nWhile my main focus moving forward will be natural nails, I’ve decided to continue offering Gel X services while my current supplies last!\n\nI’m not completely closing the door on Gel X just yet. If there’s enough interest and demand from you guys, I’d be more than happy to reconsider keeping it as a permanent service.\n\n## ⋆˚♡ Updated referral program\n\nA little something for you and your besties!\n\n• Your friend will receive $15 off their first appointment.\n• You’ll receive $15 off your next appointment once your friend has completed their first appointment with me.\n\nIt’s my little way of giving back to those of you who continue to recommend my studio and support my small business.\n\nThank you all for another year of endless yap sessions and trusting me with your nails. I’m so so grateful from the bottom of my heart for the little community we’ve built together. Not only are you my clients, but most of you have become much more to me. Thank you so much, I can’t wait to see what 2027 brings us!\n\nHappy New Year! ₊˚⋆♡\n\nWith love,\nRoni\nRoni’s Nail Studio";
+
+function armScheduledAnnouncement_() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty(SCHED_ANN_PROP) || Date.now() > SCHED_ANN_AT_MS) return;
+    if (Session.getEffectiveUser().getEmail().toLowerCase() !== 'ronisnailstudio@gmail.com') return;
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(1000)) return;
+    try {
+      if (props.getProperty(SCHED_ANN_PROP)) return;
+      ScriptApp.newTrigger('sendScheduledAnnouncement_').timeBased().at(new Date(SCHED_ANN_AT_MS)).create();
+      const now = new Date();
+      getAnnouncementsSheet_().appendRow([SCHED_ANN_ID, SCHED_ANN_SUBJECT, SCHED_ANN_BODY, now, now]);
+      SpreadsheetApp.flush();
+      props.setProperty(SCHED_ANN_PROP, 'armed');
+    } finally { lock.releaseLock(); }
+  } catch (e) { Logger.log('armScheduledAnnouncement_ failed: ' + e); }
+}
+
+/** No client data: only whether the timer is set. */
+function schedAnnStatus_() {
+  const st = String(PropertiesService.getScriptProperties().getProperty(SCHED_ANN_PROP) || 'not_armed');
+  return {
+    state: st === 'armed' || st === 'not_armed' ? st : 'ran',
+    studioAccount: Session.getEffectiveUser().getEmail().toLowerCase() === 'ronisnailstudio@gmail.com',
+    timers: ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'sendScheduledAnnouncement_'; }).length,
+  };
+}
+
+function sendScheduledAnnouncement_() {
+  const now = Date.now();
+  if (now < SCHED_ANN_AT_MS - 20 * 60000 || now > SCHED_ANN_STOP_MS) return;
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'sendScheduledAnnouncement_') ScriptApp.deleteTrigger(t);
+  });
+  const props = PropertiesService.getScriptProperties();
+  const r = JSON.parse(handleOwnerSendAnnouncement({
+    adminSecret: props.getProperty('BOOKING_ADMIN_SECRET'), id: SCHED_ANN_ID,
+  }).getContent());
+  props.setProperty(SCHED_ANN_PROP, JSON.stringify(r));
+  // Over Gmail's daily cap: the rest goes out a day later. A deleted row
+  // returns not_found, which ends it.
+  if (r.remaining > 0 || r.message === 'quota_exhausted') {
+    ScriptApp.newTrigger('sendScheduledAnnouncement_').timeBased().at(new Date(now + 24 * 3600000 + 10 * 60000)).create();
+  }
 }
