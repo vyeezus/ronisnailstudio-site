@@ -59,7 +59,41 @@ function prefetchBookingAssets() {
     });
 }
 
+/**
+ * 2027 menu: switches itself on at midnight Eastern, Jan 1 2027. Until then the
+ * page shows the 2026 menu that is written in index.html.
+ */
+const MENU_2027_AT_MS = Date.parse('2027-01-01T00:00:00-05:00');
+function applyMenu2027() {
+    const manicure = document.querySelector('input[name="base-service"][value="sg-new"]');
+    if (!manicure || manicure.dataset.price === '85') return;
+    const row = manicure.closest('label');
+    manicure.dataset.price = '85';
+    // Roni's app recognises bookings by this name, so what gets saved is unchanged.
+    manicure.dataset.bookingName = 'Structured Gel New Set';
+    row.querySelector('h3').textContent = 'Structured Gel Manicure';
+    row.querySelector('.price').textContent = '$85';
+
+    const refill = document.querySelector('input[name="base-service"][value="sg-refill"]');
+    if (refill) {
+        if (refill.checked) manicure.checked = true;
+        refill.closest('label').remove();
+    }
+    document.querySelectorAll('.guide-item li').forEach((li) => {
+        if (li.textContent.includes('$5 discount')) {
+            li.querySelector('strong').textContent = '$10 discount';
+        } else if (li.textContent.startsWith('Refills are recommended')) {
+            li.textContent = 'Refills are recommended every 3 weeks.';
+        }
+    });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+    const untilMenu2027 = MENU_2027_AT_MS - Date.now();
+    if (untilMenu2027 <= 0) applyMenu2027();
+    // A page left open across midnight switches too (setTimeout caps near 24 days).
+    else if (untilMenu2027 < 20 * 86400000) setTimeout(() => { applyMenu2027(); calculateTotal(); }, untilMenu2027);
+
     // Booking Form Selectors
     const baseServices = document.querySelectorAll('input[name="base-service"]');
     const designTiers = document.querySelectorAll('input[name="design-tier"]');
@@ -219,7 +253,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const selectedBase = document.querySelector('input[name="base-service"]:checked');
         if (selectedBase && SQUARE_SERVICE_MAP[selectedBase.value]) {
             squareServices.push(SQUARE_SERVICE_MAP[selectedBase.value]);
-            serviceNames.push(selectedBase.nextElementSibling.querySelector('h3').innerText);
+            serviceNames.push(selectedBase.dataset.bookingName || selectedBase.nextElementSibling.querySelector('h3').innerText);
         }
 
         // Grab Design Tier Square ID + Name
