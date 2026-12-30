@@ -2534,9 +2534,26 @@ function doGet(e) {
   return htmlPage('Bad request', '<h2>Bad request</h2>');
 }
 
+/** Free-text fields that end up in spreadsheet cells. */
+const SHEET_TEXT_FIELDS = [
+  'clientName', 'phone', 'email', 'service', 'clientNotes', 'notes', 'note', 'apptNote', 'label', 'reason', 'declineReason', 'time',
+];
+
+/**
+ * Sheets runs a cell that starts with "=" or "+" as a formula, so typed text
+ * loses those leading characters (a phone's "+1" keeps its digits).
+ */
+function stripFormulaStarts_(d) {
+  if (!d || typeof d !== 'object') return d;
+  SHEET_TEXT_FIELDS.forEach(function (k) {
+    if (typeof d[k] === 'string') d[k] = d[k].replace(/^[\s=+]+/, '');
+  });
+  return d;
+}
+
 function doPost(e) {
   try {
-    const d = JSON.parse(e.postData.contents);
+    const d = stripFormulaStarts_(JSON.parse(e.postData.contents));
     if (isJsonBoolTrue_(d.lookupClient)) {
       return handlePublicClientLookup_(d);
     }
@@ -5146,6 +5163,7 @@ function sendTwoDayReminders() {
   const tz = Session.getScriptTimeZone();
   const today = new Date();
   const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  let failed = 0;
   for (let i = 1; i < data.length; i++) {
     const status = normalizeSheetStatus_(data[i][7]);
     if (status !== 'CONFIRMED' && status !== 'CLIENT_CONFIRMED') continue;
@@ -5164,7 +5182,11 @@ function sendTwoDayReminders() {
     const start = ev.getStartTime();
     const apptDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
     const daysUntil = Math.round((apptDay - todayStart) / 86400000);
-    if (daysUntil !== 2) continue;
+    // Normally 2 days out. A reminder that failed to send is marked RETRY and
+    // still goes out the day before.
+    const reminderMark = String(data[i][10] || '').trim();
+    const retryDue = daysUntil === 1 && reminderMark === 'RETRY:' + reminderSentKeyForStart_(start, tz);
+    if (daysUntil !== 2 && !retryDue) continue;
 
     // AUTHORITATIVE existence check (prevents reminders for cancelled/deleted
     // appointments). getActiveBookingEvent_ above can hand back a STALE copy of
@@ -5223,10 +5245,35 @@ function sendTwoDayReminders() {
       );
     }
     const html = getTwoDayReminderEmailHtml(clientName, neatD, neatTime, service, eventId, tok);
-    MailApp.sendEmail({ to: clientEmail, name: "Roni's Nail Studio", subject: TWO_DAY_REMINDER_EMAIL_SUBJECT, htmlBody: html });
-    sheet.getRange(i + 1, 11).setValue(reminderKey);
+    // One failure (Gmail's daily cap, a mistyped address) must not cost everyone
+    // after it their reminder.
+    try {
+      MailApp.sendEmail({ to: clientEmail, name: "Roni's Nail Studio", subject: TWO_DAY_REMINDER_EMAIL_SUBJECT, htmlBody: html });
+      sheet.getRange(i + 1, 11).setValue(reminderKey);
+    } catch (mailErr) {
+      failed++;
+      sheet.getRange(i + 1, 11).setValue('RETRY:' + reminderKey);
+      Logger.log('sendTwoDayReminders: row ' + (i + 1) + ' failed, will retry: ' + mailErr);
+    }
     SpreadsheetApp.flush();
   }
+  // Try again in 2 hours, up to early evening. After that the next morning's
+  // run picks up anything still marked RETRY.
+  if (failed > 0 && Number(Utilities.formatDate(today, tz, 'H')) < 18) {
+    try {
+      ScriptApp.newTrigger('retryTwoDayReminders_').timeBased().after(2 * 3600000).create();
+    } catch (trigErr) {
+      Logger.log('sendTwoDayReminders: could not schedule retry: ' + trigErr);
+    }
+  }
+}
+
+/** One-time follow-up for reminders that failed; already-sent ones are skipped. */
+function retryTwoDayReminders_() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'retryTwoDayReminders_') ScriptApp.deleteTrigger(t);
+  });
+  sendTwoDayReminders();
 }
 
 /**
@@ -5604,6 +5651,7 @@ function convertTo24Hour(timeStr) {
 
 const ANNOUNCEMENT_LOG_SHEET_NAME = 'AnnouncementLog';
 const ANNOUNCEMENTS_SHEET_NAME = 'Announcements';
+const ANNOUNCEMENT_EMAIL_RESERVE = 35;
 
 function getAnnouncementLogSheet_() {
   const ss = getCRMSpreadsheet();
@@ -5999,8 +6047,9 @@ function handleOwnerSendAnnouncement(d) {
   } catch (err) {
     quota = 0;
   }
-  // Leave headroom so a booking confirmation later today isn't starved.
-  var budget = Math.max(0, quota - 10);
+  // Leave headroom for tomorrow morning's reminders and today's confirmations:
+  // Gmail's cap is a rolling day, so a 10am blast still counts at 8am.
+  var budget = Math.max(0, quota - ANNOUNCEMENT_EMAIL_RESERVE);
   const askedLimit = Math.floor(Number(d.limit));
   if (isFinite(askedLimit) && askedLimit > 0) budget = Math.min(budget, askedLimit);
   if (budget <= 0) return jsonResponse_({ status: 'error', message: 'quota_exhausted' });
