@@ -265,6 +265,25 @@
                     </label>
                 </div>
             </section>
+            <section class="form-section">
+                <h2>04. Nail Repair <span class="subtitle">(Add-on)</span></h2>
+                <div class="service-list">
+                    <label class="list-row luxury-checkbox">
+                        <input type="checkbox" name="admin-addon-nail-repair" value="one" data-time="0" data-label="Nail repair (1 nail)">
+                        <div class="row-content">
+                            <div class="row-info"><h3>1 nail</h3></div>
+                            <div class="row-meta"><span class="price">$0</span></div>
+                        </div>
+                    </label>
+                    <label class="list-row luxury-checkbox">
+                        <input type="checkbox" name="admin-addon-nail-repair" value="multi" data-time="5" data-label="Nail repair (2 or more nails)">
+                        <div class="row-content">
+                            <div class="row-info"><h3>2+ nails</h3></div>
+                            <div class="row-meta"><span class="price">$0</span><span class="time">~ 5m</span></div>
+                        </div>
+                    </label>
+                </div>
+            </section>
             </div>
             </div>
             <label for="appt-date">Date</label>
@@ -275,7 +294,7 @@
             <input type="text" id="appt-time" required placeholder="2:30 PM">
             <label for="duration">Duration (minutes)</label>
             <p id="admin-duration-hint" class="admin-duration-hint" aria-live="polite"></p>
-            <input type="number" id="duration" min="15" max="480" step="15" value="75">
+            <input type="number" id="duration" min="15" max="480" step="5" value="75">
             <div class="btn-row">
                 <button type="button" class="cute-btn" id="btn-submit">Create booking &amp; send email</button>
             </div>
@@ -303,6 +322,28 @@
             var durationHint = document.getElementById('admin-duration-hint');
             var btnSubmit = document.getElementById('btn-submit');
             var adminServiceRoot = document.getElementById('admin-service-fields');
+
+            /** 2027 menu, midnight Eastern Jan 1. Keep in step with applyMenu2027() in script.js. */
+            function applyAdminMenu2027() {
+                var manicure = adminServiceRoot && adminServiceRoot.querySelector('input[name="admin-base-service"][value="sg-new"]');
+                if (!manicure || manicure.getAttribute('data-price') === '85') return;
+                manicure.setAttribute('data-price', '85');
+                var row = manicure.closest('label');
+                row.querySelector('h3').textContent = 'Structured Gel Manicure';
+                row.querySelector('.price').textContent = '$85';
+                ['sg-refill', 'sg-removal-new'].forEach(function (value) {
+                    var old = adminServiceRoot.querySelector('input[name="admin-base-service"][value="' + value + '"]');
+                    if (!old) return;
+                    if (old.checked) manicure.checked = true;
+                    old.closest('label').remove();
+                });
+                var tier4 = adminServiceRoot.querySelector('input[name="admin-design-tier"][value="tier4"]');
+                var desc = tier4 && tier4.closest('label').querySelector('.desc');
+                if (desc) desc.textContent = desc.textContent.replace('With removal + new set or Gel-X removal', 'With Gel-X removal');
+            }
+            var untilMenu2027 = Date.parse('2027-01-01T00:00:00-05:00') - Date.now();
+            if (untilMenu2027 <= 0) applyAdminMenu2027();
+            else if (untilMenu2027 < 20 * 86400000) setTimeout(function () { applyAdminMenu2027(); recalcAdminDuration(); }, untilMenu2027);
 
             /** Same rules as public/script.js calculateTotal() for appointment length. */
             function formatAdminTime(minutes) {
@@ -394,6 +435,8 @@
                 if (foreignCb && foreignCb.checked) {
                     parts.push('Foreign removal');
                 }
+                var repair = adminServiceRoot.querySelector('input[name="admin-addon-nail-repair"]:checked');
+                if (repair && selectedBase) parts.push(repair.getAttribute('data-label'));
                 return parts.join(' · ');
             }
 
@@ -435,6 +478,8 @@
                         totalTime = 15;
                     }
                 }
+                var repair = adminServiceRoot.querySelector('input[name="admin-addon-nail-repair"]:checked');
+                if (repair && selectedBase) totalTime += parseInt(repair.getAttribute('data-time'), 10) || 0;
                 if (totalTime > 0) {
                     duration.value = String(totalTime);
                     if (durationHint) {
@@ -450,7 +495,13 @@
 
             function wireAdminServiceRecalc() {
                 if (!adminServiceRoot) return;
-                adminServiceRoot.addEventListener('change', function () {
+                adminServiceRoot.addEventListener('change', function (e) {
+                    var t = e.target;
+                    if (t && t.name === 'admin-addon-nail-repair' && t.checked) {
+                        adminServiceRoot.querySelectorAll('input[name="admin-addon-nail-repair"]').forEach(function (cb) {
+                            if (cb !== t) cb.checked = false;
+                        });
+                    }
                     recalcAdminDuration();
                 });
                 recalcAdminDuration();
@@ -678,6 +729,7 @@
                                 if (fo) fo.checked = false;
                                 var gx = adminServiceRoot.querySelector('input[name="admin-addon-gel-x-removal"]');
                                 if (gx) gx.checked = false;
+                                adminServiceRoot.querySelectorAll('input[name="admin-addon-nail-repair"]').forEach(function (cb) { cb.checked = false; });
                                 recalcAdminDuration();
                             }
                         } else if (data && data.message === 'unauthorized') {

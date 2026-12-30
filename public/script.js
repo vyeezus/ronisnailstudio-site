@@ -69,8 +69,6 @@ function applyMenu2027() {
     if (!manicure || manicure.dataset.price === '85') return;
     const row = manicure.closest('label');
     manicure.dataset.price = '85';
-    // Roni's app recognises bookings by this name, so what gets saved is unchanged.
-    manicure.dataset.bookingName = 'Structured Gel New Set';
     row.querySelector('h3').textContent = 'Structured Gel Manicure';
     row.querySelector('.price').textContent = '$85';
 
@@ -265,7 +263,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const selectedBase = document.querySelector('input[name="base-service"]:checked');
         if (selectedBase && SQUARE_SERVICE_MAP[selectedBase.value]) {
             squareServices.push(SQUARE_SERVICE_MAP[selectedBase.value]);
-            serviceNames.push(selectedBase.dataset.bookingName || selectedBase.nextElementSibling.querySelector('h3').innerText);
+            serviceNames.push(selectedBase.nextElementSibling.querySelector('h3').innerText);
         }
 
         // Grab Design Tier Square ID + Name
