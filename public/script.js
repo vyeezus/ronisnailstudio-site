@@ -74,11 +74,16 @@ function applyMenu2027() {
     row.querySelector('h3').textContent = 'Structured Gel Manicure';
     row.querySelector('.price').textContent = '$85';
 
-    const refill = document.querySelector('input[name="base-service"][value="sg-refill"]');
-    if (refill) {
-        if (refill.checked) manicure.checked = true;
-        refill.closest('label').remove();
-    }
+    // Removal is part of the manicure now, so it is no longer its own service.
+    ['sg-refill', 'sg-removal-new'].forEach((value) => {
+        const old = document.querySelector(`input[name="base-service"][value="${value}"]`);
+        if (!old) return;
+        if (old.checked) manicure.checked = true;
+        old.closest('label').remove();
+    });
+    const tier4 = document.querySelector('input[name="design-tier"][value="tier4"]');
+    const tier4Desc = tier4 && tier4.closest('label').querySelector('.desc');
+    if (tier4Desc) tier4Desc.textContent = tier4Desc.textContent.replace('With removal + new set or Gel-X removal', 'With Gel-X removal');
     document.querySelectorAll('.guide-item li').forEach((li) => {
         if (li.textContent.includes('$5 discount')) {
             li.querySelector('strong').textContent = '$10 discount';
@@ -208,6 +213,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        // 4. Nail repair: free, so Roni knows to expect it. 2+ nails adds 5 minutes.
+        const repair = document.querySelector('input[name="addon-nail-repair"]:checked');
+        if (repair && selectedBase) {
+            totalTime += parseInt(repair.dataset.time, 10) || 0;
+            addSummaryItem(repair.dataset.label, '$0');
+        }
+
         // Update DOM
         if (minPrice === maxPrice) {
             totalPriceEl.innerText = `$${minPrice}`;
@@ -281,6 +293,9 @@ document.addEventListener('DOMContentLoaded', () => {
             serviceNames.push('Foreign removal');
         }
 
+        const repairGo = document.querySelector('input[name="addon-nail-repair"]:checked');
+        if (repairGo && selectedBase) serviceNames.push(repairGo.dataset.label);
+
         // Grab Price/Time for the next page
         const totalPrice = totalPriceEl.innerText;
         const totalTime = totalTimeEl.innerText;
@@ -329,6 +344,12 @@ document.addEventListener('DOMContentLoaded', () => {
     designTiers.forEach(el => el.addEventListener('change', calculateTotal));
     if (gelXRemovalCb) gelXRemovalCb.addEventListener('change', calculateTotal);
     if (foreignSoakoffCb) foreignSoakoffCb.addEventListener('change', calculateTotal);
+    // Checkboxes so a tap can undo the choice, but only one of the two at a time.
+    const repairCbs = document.querySelectorAll('input[name="addon-nail-repair"]');
+    repairCbs.forEach((cb) => cb.addEventListener('change', () => {
+        if (cb.checked) repairCbs.forEach((other) => { if (other !== cb) other.checked = false; });
+        calculateTotal();
+    }));
 
     // Initial calculation setup
     calculateTotal();
