@@ -46,8 +46,27 @@ const GEL_X_EXTENSION_BASES = {
 };
 
 /** Warm HTTP cache for the booking flow once the user can tap Book (helps mobile a lot). */
-const BOOKING_JS_HREF = 'booking-v3.js?v=sat_deposit_v1';
+const BOOKING_JS_HREF = 'booking-v3.js?v=fast_cal_v1';
 let bookingPrefetchStarted = false;
+/**
+ * Fetch open times while the client is still choosing, so the calendar can paint
+ * at once. booking-v3.js always re-checks with a live copy.
+ */
+const AVAILABILITY_KEY = 'booking_availability_v1';
+let availabilityFetchedAt = 0;
+async function prefetchAvailability() {
+    if (Date.now() - availabilityFetchedAt < 60000) return;
+    availabilityFetchedAt = Date.now();
+    try {
+        const get = (qs) => fetch('/api/booking' + qs).then((r) => (r.ok ? r.json() : Promise.reject(r.status)));
+        const [busy, hours] = await Promise.all([get(''), get('?action=work_hours')]);
+        if (!Array.isArray(busy) || !hours || typeof hours !== 'object') return;
+        sessionStorage.setItem(AVAILABILITY_KEY, JSON.stringify({ at: Date.now(), busy, hours }));
+    } catch (e) {
+        availabilityFetchedAt = 0; // the booking page loads its own copy anyway
+    }
+}
+
 function prefetchBookingAssets() {
     if (bookingPrefetchStarted) return;
     bookingPrefetchStarted = true;
@@ -248,7 +267,10 @@ document.addEventListener('DOMContentLoaded', () => {
     /* --- POLICY LOGIC --- */
     function updateBookButton() {
         bookBtn.disabled = !policyCheckbox.checked || !hasBookableSelection_();
-        if (policyCheckbox.checked) prefetchBookingAssets();
+        if (policyCheckbox.checked) {
+            prefetchBookingAssets();
+            prefetchAvailability();
+        }
     }
 
     policyCheckbox.addEventListener('change', updateBookButton);
@@ -348,6 +370,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (cb.checked) repairCbs.forEach((other) => { if (other !== cb) other.checked = false; });
         calculateTotal();
     }));
+
+    setTimeout(prefetchAvailability, 1200);
 
     // Initial calculation setup
     calculateTotal();

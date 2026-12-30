@@ -563,6 +563,30 @@ function bootBookingPage() {
         updateCalNavState();
     }
 
+    /** Open on the first month that has a free day, not on a finished one. */
+    function goToFirstOpenMonth() {
+        for (const d = new Date(minBookableStart); d <= maxBookableEnd; d.setDate(d.getDate() + 1)) {
+            const ds = formatDate(d);
+            if (!hoursForDate(ds) || !hasAnyAvailableSlot(ds)) continue;
+            currentYear = d.getFullYear();
+            currentMonth = d.getMonth();
+            return;
+        }
+    }
+
+    /** Open times the service page already fetched, if under 5 minutes old. */
+    function takePrefetchedAvailability() {
+        try {
+            const p = JSON.parse(sessionStorage.getItem('booking_availability_v1') || 'null');
+            if (!p || !Array.isArray(p.busy) || !p.hours || !(Date.now() - p.at < 5 * 60000)) return false;
+            mergeWorkHoursFromPayload(p.hours);
+            busyTimes = p.busy;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function formatDate(d) {
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
@@ -577,7 +601,13 @@ function bootBookingPage() {
         return slotStart.getTime() <= Date.now();
     }
 
+    let browsedMonths = false;
+    function goToFirstOpenMonthUnlessBrowsing() {
+        if (!browsedMonths) goToFirstOpenMonth();
+    }
+
     prevBtn.addEventListener('click', () => {
+        browsedMonths = true;
         const prev = addCalendarMonths(currentYear, currentMonth, -1);
         if (monthKey(prev.year, prev.month) < bookingWindowMinKey) return;
         currentYear = prev.year;
@@ -586,6 +616,7 @@ function bootBookingPage() {
     });
 
     nextBtn.addEventListener('click', () => {
+        browsedMonths = true;
         const nxt = addCalendarMonths(currentYear, currentMonth, 1);
         if (monthKey(nxt.year, nxt.month) > bookingWindowMaxKey) return;
         currentYear = nxt.year;
@@ -1126,11 +1157,26 @@ function bootBookingPage() {
                 tagsContainer.after(summaryInfo);
             }
 
-            const [, busyOk] = await Promise.all([loadWorkHours(), fetchBusyTimes(ignoreEventId)]);
-            busyLoadFailed = !busyOk;
+            const live = Promise.all([loadWorkHours(), fetchBusyTimes(ignoreEventId)]);
+            if (!isReschedule && takePrefetchedAvailability()) {
+                // Paint now, then quietly swap in the live copy. A time already
+                // picked is left alone: the server checks it again on submit.
+                live.then(([, ok]) => {
+                    if (!ok) return;
+                    if (!selectedDate) goToFirstOpenMonthUnlessBrowsing();
+                    renderCalendar();
+                    if (selectedDate && !selectedSlot) renderTimeSlots(selectedDate);
+                }).catch(() => {});
+            } else {
+                const [, busyOk] = await live;
+                busyLoadFailed = !busyOk;
+            }
         } finally {
             if (busyLoadFailed) showAvailabilityLoadError();
-            else renderCalendar();
+            else {
+                goToFirstOpenMonth();
+                renderCalendar();
+            }
             if (loadingEl) {
                 loadingEl.hidden = true;
                 loadingEl.style.display = 'none';

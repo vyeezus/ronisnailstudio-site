@@ -6,10 +6,10 @@
     <link rel="icon" href="favicon.png" type="image/png">
     <link rel="apple-touch-icon" href="favicon.png">
     <link rel="preconnect" href="https://script.google.com" crossorigin>
-    <link rel="preload" href="booking-v3.js?v=inspo_pics_v1" as="script">
+    <link rel="preload" href="booking-v3.js?v=fast_cal_v1" as="script">
     <title>Select Time Slot | Roni's Nail Studio</title>
     <meta name="description" content="Choose your preferred date and time for your custom nail service. Select from available slots.">
-    <link rel="stylesheet" href="styles.css?v=montserrat-wordmark-5">
+    <link rel="stylesheet" href="styles.css?v=2027_01">
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@200;300;400;500&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
     <style>
         body.page-booking .hero {
@@ -641,21 +641,21 @@
                 <div id="slot-preview" style="font-family: var(--font-body); font-size: 0.85rem; color: var(--text-accent); margin-bottom: 1.5rem; letter-spacing: 0.5px;"></div>
                 <div class="customer-form">
                     <div class="form-field">
-                        <label>Full Name *</label>
-                        <input type="text" id="cust-name" placeholder="First and last name" required>
+                        <label for="cust-name">Full Name *</label>
+                        <input type="text" id="cust-name" autocomplete="name" placeholder="First and last name" required>
                         <div id="name-hint" style="display:none; font-size:0.8rem; color:var(--text-accent); margin-top:0.35rem; letter-spacing:0;">Please enter your first and last name (last name at least 2 letters).</div>
                     </div>
                     <div class="form-field">
-                        <label>Phone</label>
-                        <input type="tel" id="cust-phone" placeholder="(555) 123-4567">
+                        <label for="cust-phone">Phone</label>
+                        <input type="tel" id="cust-phone" autocomplete="tel" inputmode="tel" placeholder="(555) 123-4567">
                     </div>
                     <div class="form-field">
-                        <label>Email</label>
-                        <input type="email" id="cust-email" placeholder="jane@email.com">
+                        <label for="cust-email">Email</label>
+                        <input type="email" id="cust-email" autocomplete="email" inputmode="email" placeholder="jane@email.com">
                     </div>
                     <div id="welcome-back" role="status" style="display:none; font-size:0.85rem; color:var(--text-accent); background:rgba(178,115,154,0.08); border:1px solid rgba(178,115,154,0.25); border-radius:8px; padding:0.6rem 0.8rem; margin-top:0.25rem; letter-spacing:0;"></div>
                     <div class="form-field" id="client-notes-field">
-                        <label>Additional notes or requests <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-muted);">(optional)</span></label>
+                        <label for="cust-notes">Additional notes or requests <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-muted);">(optional)</span></label>
                         <div class="notes-box">
                             <textarea id="cust-notes" maxlength="2000" rows="4" placeholder="Allergies, shape preferences, timing constraints, etc." autocomplete="off"></textarea>
                             <div class="inspo-thumbs" id="inspo-thumbs"></div>
@@ -692,6 +692,6 @@
             </div>
             <a href="index.html" class="cute-btn" style="display: inline-block; text-decoration: none; padding: 1rem 2.5rem;">Back to Home</a>
         </div>
-    <script src="booking-v3.js?v=inspo_pics_v1"></script>
+    <script src="booking-v3.js?v=fast_cal_v1"></script>
 </body>
 </html>
