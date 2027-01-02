@@ -646,8 +646,9 @@
                         <div id="name-hint" style="display:none; font-size:0.8rem; color:var(--text-accent); margin-top:0.35rem; letter-spacing:0;">Please enter your first and last name (last name at least 2 letters).</div>
                     </div>
                     <div class="form-field">
-                        <label for="cust-phone">Phone</label>
-                        <input type="tel" id="cust-phone" autocomplete="tel" inputmode="tel" placeholder="(555) 123-4567">
+                        <label for="cust-phone">Phone *</label>
+                        <input type="tel" id="cust-phone" autocomplete="tel" inputmode="tel" placeholder="555-123-4567" required>
+                        <div id="phone-hint" style="display:none; font-size:0.8rem; color:var(--text-accent); margin-top:0.35rem; letter-spacing:0;">Please enter a 10-digit phone number (555-123-4567).</div>
                     </div>
                     <div class="form-field">
                         <label for="cust-email">Email</label>
@@ -692,6 +693,6 @@
             </div>
             <a href="index.html" class="cute-btn" style="display: inline-block; text-decoration: none; padding: 1rem 2.5rem;">Back to Home</a>
         </div>
-    <script src="booking-v3.js?v=fast_cal_v1"></script>
+    <script src="booking-v3.js?v=phone_dash_v1"></script>
 </body>
 </html>

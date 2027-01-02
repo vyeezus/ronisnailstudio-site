@@ -77,7 +77,8 @@
                 <input class="inv-field" id="f-email" type="email" autocomplete="email" inputmode="email" required>
 
                 <label class="inv-label" for="f-phone">Phone</label>
-                <input class="inv-field" id="f-phone" type="tel" autocomplete="tel" inputmode="tel">
+                <input class="inv-field" id="f-phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="555-123-4567" required>
+                <div id="phone-err" style="display:none; font-size:.82rem; color:#8b3a52; margin:-.65rem 0 1rem;">Please enter a 10-digit phone number (555-123-4567).</div>
 
                 <label class="inv-label" for="f-notes">Anything I should know? (optional)</label>
                 <textarea class="inv-field" id="f-notes" placeholder="Inspo, allergies, questions…"></textarea>
@@ -124,6 +125,7 @@
         expired: 'This time has already passed. Please ask Roni for a new link.',
         slot_unavailable: 'That time was just taken. Please message Roni to find another.',
         server_busy: 'The studio’s calendar is busy right now — please try again in a moment.',
+        bad_phone: 'Please enter a valid 10-digit phone number (e.g. 555-123-4567).',
         saturday_deposit_ack_required: 'Saturday appointments require a $50 deposit. Please reload this page and tick the deposit box to confirm.'
     };
     function friendly(code) {
@@ -164,13 +166,41 @@
         })
         .catch(function () { fail('network'); });
 
+    // ---- Auto-format phone with dashes (XXX-XXX-XXXX) --------------------
+    var DASHED_PHONE_RE = /^\d{3}-\d{3}-\d{4}$/;
+    function formatDashedPhone(raw) {
+        var digits = String(raw || '').replace(/\D/g, '');
+        if (digits.length >= 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+        digits = digits.slice(0, 10);
+        if (digits.length > 6) return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+        if (digits.length > 3) return digits.slice(0, 3) + '-' + digits.slice(3);
+        return digits;
+    }
+    var phoneEl = $('f-phone');
+    function syncPhone() {
+        var formatted = formatDashedPhone(phoneEl.value);
+        if (phoneEl.value !== formatted) phoneEl.value = formatted;
+        var errEl = $('phone-err');
+        if (errEl) errEl.style.display = (formatted.length > 0 && !DASHED_PHONE_RE.test(formatted)) ? 'block' : 'none';
+    }
+    phoneEl.addEventListener('input', syncPhone);
+    phoneEl.addEventListener('change', syncPhone);
+    phoneEl.addEventListener('blur', syncPhone);
+
     // ---- Claim it --------------------------------------------------------
     $('inv-form').addEventListener('submit', function (ev) {
         ev.preventDefault();
+        syncPhone();
         var name = $('f-name').value.trim();
         var email = $('f-email').value.trim();
+        var phone = phoneEl.value.trim();
         if (!name) { $('f-name').focus(); return; }
         if (!email || email.indexOf('@') < 0) { $('f-email').focus(); return; }
+        if (!DASHED_PHONE_RE.test(phone)) {
+            if ($('phone-err')) $('phone-err').style.display = 'block';
+            phoneEl.focus();
+            return;
+        }
         if (isSaturday && !$('f-deposit-ack').checked) { $('f-deposit-ack').focus(); return; }
 
         var btn = $('f-submit');

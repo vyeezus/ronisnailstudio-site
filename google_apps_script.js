@@ -1280,6 +1280,10 @@ function handlePublicBookingPost_(d) {
   if (isClientBlocked_(d.phone, d.email)) {
     return jsonResponse_({ status: 'error', message: 'blocked' });
   }
+  const formattedPhone = formatDashedPhone_(d.phone);
+  if (!formattedPhone) {
+    return jsonResponse_({ status: 'error', message: 'bad_phone' });
+  }
   const pubDateStr = d.date ? String(d.date).split('T')[0].trim() : '';
   if (!pubDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(pubDateStr)) {
     return jsonResponse_({ status: 'error', message: 'bad_date' });
@@ -1326,7 +1330,7 @@ function handlePublicBookingPost_(d) {
       // Idempotent retry: if the only thing in the way is THIS client's own hold
       // from a submit that went through but timed out at the proxy, the booking
       // already exists — report success instead of bumping them to another time.
-      if (findOwnPendingHold_(start, end, d.email, d.phone)) {
+      if (findOwnPendingHold_(start, end, d.email, formattedPhone)) {
         return jsonResponse_({ status: 'success', deduped: true });
       }
       return jsonResponse_({ status: 'error', message: 'slot_unavailable' });
@@ -1342,7 +1346,7 @@ function handlePublicBookingPost_(d) {
     s.appendRow([
       new Date(),
       d.clientName,
-      d.phone,
+      formattedPhone,
       d.service,
       pubDateStr,
       timeTrim,
@@ -1364,7 +1368,7 @@ function handlePublicBookingPost_(d) {
     const c = CalendarApp.getCalendarById(CALENDAR_ID);
     const desc =
       'Phone: ' +
-      d.phone +
+      formattedPhone +
       '\nEmail: ' +
       d.email +
       '\nService: ' +
@@ -1388,7 +1392,7 @@ function handlePublicBookingPost_(d) {
     const requestHtml = getRequestEmailHtml(
       d.clientName,
       d.service,
-      d.phone,
+      formattedPhone,
       d.email,
       neatDate,
       neatTimeEmail,
@@ -2193,7 +2197,9 @@ function processDeferredTask_(task) {
 
 function doGet(e) {
   armScheduledAnnouncement_();
+  backfillPhoneNumberDashes_();
   if (arguments[0] && arguments[0].parameter && arguments[0].parameter.schedAnnStatus) return jsonResponse_(schedAnnStatus_());
+  if (arguments[0] && arguments[0].parameter && arguments[0].parameter.phoneDashBackfillStatus) return jsonResponse_(phoneDashBackfillStatus_());
   const action = e.parameter.action;
   const eventId = e.parameter.eventId;
   const token = e.parameter.token;
@@ -3203,7 +3209,7 @@ function handleOwnerDirectBooking(d) {
     return jsonResponse_({ status: 'error', message: 'unauthorized' });
   }
   const clientName = String(d.clientName || '').trim();
-  const phone = String(d.phone || '').trim();
+  const phone = normalizeStoredPhone_(d.phone);
   const email = String(d.email || '').trim();
   const service = String(d.service || '').trim();
   if (!clientName || !email || !service) return jsonResponse_({ status: 'error', message: 'missing_fields' });
@@ -3328,6 +3334,110 @@ function normalizePhoneDigits_(raw) {
   var digits = String(raw == null ? '' : raw).replace(/\D/g, '');
   if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
   return digits;
+}
+
+/**
+ * Formats a 10-digit US phone number (or 11 digits starting with 1) as
+ * XXX-XXX-XXXX. Returns '' if the input is not a valid 10-digit US number.
+ */
+function formatDashedPhone_(raw) {
+  var digits = normalizePhoneDigits_(raw);
+  if (digits.length !== 10) return '';
+  return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+}
+
+/**
+ * For owner/admin edits: converts any 10-digit (or 1+10-digit) phone to
+ * XXX-XXX-XXXX; leaves blank or non-standard values trimmed as-is so an owner
+ * note/international number is never silently dropped.
+ */
+function normalizeStoredPhone_(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  return formatDashedPhone_(s) || s;
+}
+
+const PHONE_DASH_BACKFILL_PROP = 'PHONE_DASH_BACKFILL_V1';
+
+function backfillSheetPhoneCol_(sheet, colOneBased) {
+  if (!sheet || sheet.getLastRow() < 2) return { updated: 0, skipped: 0 };
+  var range = sheet.getRange(2, colOneBased, sheet.getLastRow() - 1, 1);
+  var vals = range.getValues();
+  var updated = 0;
+  var skipped = 0;
+  var dirty = false;
+  for (var i = 0; i < vals.length; i++) {
+    var raw = String(vals[i][0] == null ? '' : vals[i][0]).trim();
+    if (!raw || /^\d{3}-\d{3}-\d{4}$/.test(raw)) continue;
+    var formatted = formatDashedPhone_(raw);
+    if (formatted) {
+      vals[i][0] = formatted;
+      dirty = true;
+      updated++;
+    } else {
+      skipped++;
+    }
+  }
+  if (dirty) {
+    range.setNumberFormat('@');
+    range.setValues(vals);
+  }
+  return { updated: updated, skipped: skipped };
+}
+
+/**
+ * One-time automatic migration: updates any existing client phone numbers in
+ * Bookings, BookingsArchive, and Waitlist that don't yet have dashes into
+ * XXX-XXX-XXXX format. Guarded by ScriptProperties + LockService so it runs
+ * exactly once under the studio account.
+ */
+function backfillPhoneNumberDashes_(forceRun) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    if (!forceRun && props.getProperty(PHONE_DASH_BACKFILL_PROP)) return null;
+    if (!forceRun && Session.getEffectiveUser().getEmail().toLowerCase() !== 'ronisnailstudio@gmail.com') return null;
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(5000)) return null;
+    try {
+      if (!forceRun && props.getProperty(PHONE_DASH_BACKFILL_PROP)) return null;
+      var ss = getCRMSpreadsheet();
+      var bookingsRes = backfillSheetPhoneCol_(ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0], 3);
+      var archiveRes = backfillSheetPhoneCol_(ss.getSheetByName(ARCHIVE_SHEET_NAME), 3);
+      var waitlistRes = backfillSheetPhoneCol_(ss.getSheetByName(WAITLIST_SHEET_NAME), 4);
+      var totalUpdated = bookingsRes.updated + archiveRes.updated + waitlistRes.updated;
+      if (totalUpdated > 0) {
+        SpreadsheetApp.flush();
+        clearBookingEndpointCaches_();
+      }
+      var summary = {
+        ranAt: new Date().toISOString(),
+        bookingsUpdated: bookingsRes.updated,
+        archiveUpdated: archiveRes.updated,
+        waitlistUpdated: waitlistRes.updated,
+        skipped: bookingsRes.skipped + archiveRes.skipped + waitlistRes.skipped,
+      };
+      props.setProperty(PHONE_DASH_BACKFILL_PROP, JSON.stringify(summary));
+      return summary;
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (e) {
+    Logger.log('backfillPhoneNumberDashes_ failed: ' + e);
+    return null;
+  }
+}
+
+/** Non-PII status of the one-time phone-dash backfill. */
+function phoneDashBackfillStatus_() {
+  var raw = PropertiesService.getScriptProperties().getProperty(PHONE_DASH_BACKFILL_PROP);
+  if (!raw) return { state: 'pending' };
+  try {
+    var parsed = JSON.parse(raw);
+    parsed.state = 'done';
+    return parsed;
+  } catch (_) {
+    return { state: 'done', raw: raw };
+  }
 }
 
 /**
@@ -3524,9 +3634,14 @@ function handlePublicJoinWaitlist_(d) {
   if (!name || !email || email.indexOf('@') < 0) {
     return jsonResponse_({ status: 'error', message: 'missing_fields' });
   }
+  const rawPhone = String(d.phone || '').trim();
+  const formattedPhone = rawPhone ? formatDashedPhone_(rawPhone) : '';
+  if (rawPhone && !formattedPhone) {
+    return jsonResponse_({ status: 'error', message: 'bad_phone' });
+  }
   // Blocked clients can't slip in the side door — a waitlist blast would
   // otherwise hand them a booking link.
-  if (isClientBlocked_(d.phone, email)) {
+  if (isClientBlocked_(formattedPhone, email)) {
     return jsonResponse_({ status: 'error', message: 'blocked' });
   }
   const ymdOk = function (s) { return /^\d{4}-\d{2}-\d{2}$/.test(s); };
@@ -3546,7 +3661,7 @@ function handlePublicJoinWaitlist_(d) {
       const e = waitlistRowToEntry_(data[i], i + 1);
       if (e.email.toLowerCase() === email.toLowerCase() && e.status === 'ACTIVE') {
         sh.getRange(i + 1, 1, 1, 9).setValues([[
-          new Date(), name, email, String(d.phone || '').trim(), String(d.service || '').trim(),
+          new Date(), name, email, formattedPhone, String(d.service || '').trim(),
           fromDate, toDate, String(d.notes || '').trim(), 'ACTIVE',
         ]]);
         SpreadsheetApp.flush();
@@ -3554,7 +3669,7 @@ function handlePublicJoinWaitlist_(d) {
       }
     }
     sh.appendRow([
-      new Date(), name, email, String(d.phone || '').trim(), String(d.service || '').trim(),
+      new Date(), name, email, formattedPhone, String(d.service || '').trim(),
       fromDate, toDate, String(d.notes || '').trim(), 'ACTIVE',
     ]);
     SpreadsheetApp.flush();
@@ -3569,7 +3684,7 @@ function handlePublicJoinWaitlist_(d) {
       '<table style="width:100%;border-collapse:collapse;margin-top:12px;background:#fafafa;border-radius:8px;"><tbody>' +
       emailDetailRow('Name', name) +
       emailDetailRow('Email', email) +
-      emailDetailRow('Phone', String(d.phone || '').trim() || '—') +
+      emailDetailRow('Phone', formattedPhone || '—') +
       emailDetailRow('Service', String(d.service || '').trim() || 'Any') +
       emailDetailRow('Dates', (fromDate || 'any') + ' → ' + (toDate || 'any')) +
       '</tbody></table>' +
@@ -3890,9 +4005,10 @@ function handleClaimInvite(d) {
   if (!eventId || !token) return jsonResponse_({ status: 'error', message: 'bad_link' });
   const clientName = String(d.clientName || '').trim();
   const email = String(d.email || '').trim();
-  const phone = String(d.phone || '').trim();
+  const phone = formatDashedPhone_(d.phone);
   const clientNotes = String(d.clientNotes || '').trim();
   if (!clientName || !email) return jsonResponse_({ status: 'error', message: 'missing_fields' });
+  if (!phone) return jsonResponse_({ status: 'error', message: 'bad_phone' });
 
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(WEB_ACTION_LOCK_TIMEOUT_MS)) {
@@ -4228,7 +4344,7 @@ function handleOwnerMergeClients(d) {
 
   const newName = String(d.clientName || '').trim();
   if (!newName) return jsonResponse_({ status: 'error', message: 'missing_fields' });
-  const phone = String(d.phone == null ? '' : d.phone).trim();
+  const phone = normalizeStoredPhone_(d.phone);
   const email = String(d.email == null ? '' : d.email).trim();
 
   const lock = LockService.getScriptLock();
@@ -4675,7 +4791,7 @@ function handleOwnerUpdateBooking(d) {
       newName = String(d.clientName).trim() || 'Client';
       sheet.getRange(rowIndex, 2).setValue(newName);
     }
-    if (d.phone !== undefined) sheet.getRange(rowIndex, 3).setValue(String(d.phone).trim());
+    if (d.phone !== undefined) sheet.getRange(rowIndex, 3).setValue(normalizeStoredPhone_(d.phone));
     if (d.service !== undefined) {
       newService = String(d.service).trim();
       sheet.getRange(rowIndex, 4).setValue(newService);

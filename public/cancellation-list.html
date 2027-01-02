@@ -54,7 +54,7 @@
                 <input class="wl-field" id="f-email" type="email" autocomplete="email" inputmode="email" required>
 
                 <label class="wl-label" for="f-phone">Phone (optional)</label>
-                <input class="wl-field" id="f-phone" type="tel" autocomplete="tel" inputmode="tel">
+                <input class="wl-field" id="f-phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="555-123-4567">
 
                 <label class="wl-label" for="f-service">What are you after? (optional)</label>
                 <input class="wl-field" id="f-service" type="text" placeholder="e.g. Gel X Medium, simple art">
@@ -92,15 +92,42 @@
     $('f-from').min = todayYmd;
     $('f-to').min = todayYmd;
 
+    // Auto-format phone with dashes (XXX-XXX-XXXX) when provided.
+    var DASHED_PHONE_RE = /^\d{3}-\d{3}-\d{4}$/;
+    function formatDashedPhone(raw) {
+        var digits = String(raw || '').replace(/\D/g, '');
+        if (digits.length >= 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+        digits = digits.slice(0, 10);
+        if (digits.length > 6) return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+        if (digits.length > 3) return digits.slice(0, 3) + '-' + digits.slice(3);
+        return digits;
+    }
+    var phoneEl = $('f-phone');
+    function syncPhone() {
+        var formatted = formatDashedPhone(phoneEl.value);
+        if (phoneEl.value !== formatted) phoneEl.value = formatted;
+    }
+    phoneEl.addEventListener('input', syncPhone);
+    phoneEl.addEventListener('change', syncPhone);
+    phoneEl.addEventListener('blur', syncPhone);
+
     $('wl-form').addEventListener('submit', function (ev) {
         ev.preventDefault();
+        syncPhone();
         var name = $('f-name').value.trim();
         var email = $('f-email').value.trim();
+        var phone = phoneEl.value.trim();
         var err = $('err');
         err.classList.add('wl-hide');
 
         if (!name) { $('f-name').focus(); return; }
         if (!email || email.indexOf('@') < 0) { $('f-email').focus(); return; }
+        if (phone && !DASHED_PHONE_RE.test(phone)) {
+            err.textContent = 'Please enter a valid 10-digit phone number (e.g. 555-123-4567), or leave it blank.';
+            err.classList.remove('wl-hide');
+            phoneEl.focus();
+            return;
+        }
 
         var from = $('f-from').value;
         var to = $('f-to').value;

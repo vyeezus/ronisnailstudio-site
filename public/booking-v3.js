@@ -734,10 +734,51 @@ function bootBookingPage() {
         return parts.length >= 2 && parts[parts.length - 1].length >= 2;
     }
 
+    // Format any US phone input into XXX-XXX-XXXX (max 10 digits) as the client
+    // types, pastes, or uses browser autofill (stripping a leading US "1" if
+    // 11+ digits were pasted/autofilled).
+    const DASHED_PHONE_RE = /^\d{3}-\d{3}-\d{4}$/;
+    const phoneHint = document.getElementById('phone-hint');
+
+    function formatDashedPhone(raw) {
+        let digits = String(raw || '').replace(/\D/g, '');
+        if (digits.length >= 11 && digits.charAt(0) === '1') {
+            digits = digits.slice(1);
+        }
+        digits = digits.slice(0, 10);
+        if (digits.length > 6) return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+        if (digits.length > 3) return digits.slice(0, 3) + '-' + digits.slice(3);
+        return digits;
+    }
+
+    function applyDashedPhoneInput() {
+        const raw = phoneInput.value;
+        const formatted = formatDashedPhone(raw);
+        if (raw === formatted) return;
+        const start = typeof phoneInput.selectionStart === 'number' ? phoneInput.selectionStart : raw.length;
+        const digitsBefore = raw.slice(0, start).replace(/\D/g, '').length;
+        phoneInput.value = formatted;
+        // Restore caret right after the same digit count so mid-string edits feel natural.
+        if (document.activeElement === phoneInput && typeof phoneInput.setSelectionRange === 'function') {
+            let pos = formatted.length;
+            if (digitsBefore === 0) {
+                pos = 0;
+            } else {
+                let seen = 0;
+                for (let i = 0; i < formatted.length; i++) {
+                    if (/\d/.test(formatted.charAt(i))) {
+                        seen++;
+                        if (seen >= digitsBefore) { pos = i + 1; break; }
+                    }
+                }
+            }
+            try { phoneInput.setSelectionRange(pos, pos); } catch (_) { /* ignore */ }
+        }
+    }
+
     function updateConfirmBtn() {
         if (confirmBtn.classList.contains('is-submitting')) return;
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        const phoneRegex = /^[\+]?[(]?[0-9]{3}[)]?[-\s\.]?[0-9]{3}[-\s\.]?[0-9]{4,6}$/im;
 
         // Reschedule keeps the original behavior (no name re-entry); only the
         // public booking flow enforces the first + last name requirement.
@@ -748,14 +789,17 @@ function bootBookingPage() {
         const phoneVal = phoneInput.value.trim();
         const isPhoneValid = isReschedule
             ? phoneVal.replace(/\D/g, '').length >= 10
-            : phoneRegex.test(phoneVal);
+            : DASHED_PHONE_RE.test(phoneVal);
+        if (phoneHint) phoneHint.style.display = (!isReschedule && phoneVal.length > 0 && !isPhoneValid) ? 'block' : 'none';
 
         const satAckOk = !needsSaturdayDepositAck() || !!(satDepositCheckbox && satDepositCheckbox.checked);
         confirmBtn.disabled = !isNameValid || !isEmailValid || !isPhoneValid || !selectedSlot || !satAckOk;
     }
 
     nameInput.addEventListener('input', updateConfirmBtn);
-    phoneInput.addEventListener('input', updateConfirmBtn);
+    phoneInput.addEventListener('input', function () { applyDashedPhoneInput(); updateConfirmBtn(); });
+    phoneInput.addEventListener('change', function () { applyDashedPhoneInput(); updateConfirmBtn(); });
+    phoneInput.addEventListener('blur', function () { applyDashedPhoneInput(); updateConfirmBtn(); });
     emailInput.addEventListener('input', updateConfirmBtn);
     if (satDepositCheckbox) satDepositCheckbox.addEventListener('change', updateConfirmBtn);
 
@@ -973,7 +1017,7 @@ function bootBookingPage() {
         const DEFINITIVE_BOOKING_ERRORS = [
             'date_outside_booking_window', 'date_too_soon', 'invalid_day_or_time',
             'slot_unavailable', 'saturday_deposit_ack_required', 'blocked',
-            'bad_date', 'bad_time', 'bad_datetime',
+            'bad_date', 'bad_time', 'bad_datetime', 'bad_phone',
         ];
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         // A booking can succeed on Google while the proxy times out (its function
@@ -1058,7 +1102,9 @@ function bootBookingPage() {
                             ? 'We’re handling a lot of requests right now. Please wait a moment and try again.'
                             : apiMsg === 'saturday_deposit_ack_required'
                               ? 'Saturday appointments require a $50 deposit. Please check the deposit box above before submitting.'
-                              : apiMsg === 'blocked'
+                              : apiMsg === 'bad_phone'
+                                ? 'Please enter a valid 10-digit phone number (e.g. 555-123-4567).'
+                                : apiMsg === 'blocked'
                                 ? 'Booking isn’t available for these details. We’re not able to take this appointment — thank you for understanding.'
                                 : (err && err.transportKind === 'busy')
                                   ? 'We’re handling a lot of requests right now. Please wait a moment and try again.'

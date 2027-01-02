@@ -146,7 +146,7 @@
             <label for="client-name">Client name</label>
             <input type="text" id="client-name" required autocomplete="name">
             <label for="client-phone">Phone</label>
-            <input type="tel" id="client-phone" autocomplete="tel">
+            <input type="tel" id="client-phone" autocomplete="tel" inputmode="tel" placeholder="555-123-4567">
             <label for="client-email">Email</label>
             <input type="email" id="client-email" required autocomplete="email">
             <label class="service-picker-label">Service <span class="service-picker-sub">(same options as the booking site)</span></label>
@@ -315,6 +315,21 @@
             var matchList = document.getElementById('match-list');
             var clientName = document.getElementById('client-name');
             var clientPhone = document.getElementById('client-phone');
+            function formatDashedPhone(raw) {
+                var digits = String(raw || '').replace(/\D/g, '');
+                if (digits.length >= 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+                digits = digits.slice(0, 10);
+                if (digits.length > 6) return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+                if (digits.length > 3) return digits.slice(0, 3) + '-' + digits.slice(3);
+                return digits;
+            }
+            function syncClientPhone() {
+                var formatted = formatDashedPhone(clientPhone.value);
+                if (clientPhone.value !== formatted) clientPhone.value = formatted;
+            }
+            clientPhone.addEventListener('input', syncClientPhone);
+            clientPhone.addEventListener('change', syncClientPhone);
+            clientPhone.addEventListener('blur', syncClientPhone);
             var clientEmail = document.getElementById('client-email');
             var apptDate = document.getElementById('appt-date');
             var apptTime = document.getElementById('appt-time');
@@ -625,7 +640,7 @@
                                 '</span>';
                             btn.addEventListener('click', function () {
                                 clientName.value = m.name || '';
-                                clientPhone.value = m.phone || '';
+                                clientPhone.value = formatDashedPhone(m.phone || '');
                                 clientEmail.value = m.email || '';
                                 matchList.innerHTML = '';
                                 lookupName.value = '';
